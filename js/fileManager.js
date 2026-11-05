@@ -7,7 +7,7 @@
  * File Manager for handling image uploads and processing
  */
 
-/* global document, window, Image, crypto, FileReader, DOMParser */
+/* global document, window, Image, crypto, FileReader, DOMParser, setTimeout, clearTimeout */
 export class FileManager {
   constructor () {
     // Supported file formats
@@ -72,23 +72,57 @@ export class FileManager {
       }
     }
 
-    // Fallback to traditional input with file extensions
-    if (showDebug) console.log('Using fallback file input with extensions')
+    // Fallback to traditional input (needed on iOS and Android, where the
+    // File System Access API is not available)
+    if (showDebug) console.log('Using fallback file input')
 
     return new Promise((resolve) => {
       const input = document.createElement('input')
       input.type = 'file'
-      input.multiple = multiple // Use the 'multiple' parameter here
-      input.accept = '.jpg,.jpeg,.png,.gif,.webp,.bmp,.svg'
+      input.multiple = multiple
+      // 'image/*' lets iOS transcode HEIC photos to JPEG automatically. A list of
+      // extensions can result in the raw HEIC file being handed over, which the
+      // canvas decoder cannot always read.
+      input.accept = 'image/*'
+      input.style.position = 'fixed'
+      input.style.left = '-9999px'
+      input.style.opacity = '0'
+      // iOS Safari (mainly in standalone PWA mode) is far more reliable when the
+      // input is part of the document while the picker is open.
+      document.body.appendChild(input)
+
+      let settled = false
+      let focusTimer = null
+
+      const finish = (files) => {
+        if (settled) return
+        settled = true
+        if (focusTimer) clearTimeout(focusTimer)
+        window.removeEventListener('focus', onWindowFocus)
+        input.onchange = null
+        input.oncancel = null
+        if (input.parentNode) input.parentNode.removeChild(input)
+        resolve(files)
+      }
 
       input.onchange = (event) => {
-        const files = Array.from(event.target.files) // Convert FileList to Array
-        resolve(files.length > 0 ? files : null) // Return array or null
+        const files = Array.from(event.target.files || [])
+        finish(files.length > 0 ? files : null)
       }
 
-      input.oncancel = () => {
-        resolve(null)
+      input.oncancel = () => finish(null)
+
+      // Older iOS versions never fire `cancel`. Without this, closing the picker
+      // left the caller (and its loading overlay) waiting forever.
+      function onWindowFocus () {
+        if (focusTimer) clearTimeout(focusTimer)
+        focusTimer = setTimeout(() => {
+          if (settled) return
+          const files = input.files ? Array.from(input.files) : []
+          if (files.length === 0) finish(null)
+        }, 1500)
       }
+      window.addEventListener('focus', onWindowFocus)
 
       input.click()
     })

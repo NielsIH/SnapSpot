@@ -2,7 +2,7 @@
  * Image Processing Utilities
  */
 
-/* global Image, document, FileReader, createImageBitmap, Blob */
+/* global Image, document, createImageBitmap, Blob, URL, setTimeout, clearTimeout */
 
 import { blobToBase64 as libBlobToBase64, base64ToBlob as libBase64ToBlob } from '../lib/snapspot-image/converter.js'
 
@@ -31,70 +31,240 @@ export class ImageProcessor {
 
   /**
    * Resizes and compresses an image file.
+   *
+   * Mobile photo pickers (iOS Photo Library, Android gallery) hand over very
+   * large files (40+ megapixel HEIC/JPEG). The old implementation read the file
+   * into a Base64 data URL and then decoded it through a full-size <img>, which
+   * creates a memory spike of several hundred megabytes. iOS Safari - especially
+   * an installed (standalone) PWA - reacts by killing the web process, so the
+   * app looks "frozen" after picking a photo and nothing is saved.
+   *
+   * This version:
+   *  - decodes straight from the File with createImageBitmap() and asks the
+   *    decoder for an already downscaled bitmap (low peak memory),
+   *  - only falls back to <img> + object URL (never a data URL) when needed,
+   *  - always settles within a bounded time, so the loading overlay can never
+   *    get stuck when a decode/toBlob callback is dropped by the browser.
+   *
    * @param {File} imageFile - The original image file from user input.
    * @param {Object} options - Resizing and compression options.
    * @param {number} [options.maxWidth=1920] - Maximum width for the resized image.
    * @param {number} [options.maxHeight=1920] - Maximum height for the resized image.
    * @param {number} [options.quality=0.8] - JPEG/WebP compression quality (0 to 1).
    * @param {string} [options.outputFormat='image/jpeg'] - Output MIME type for the image.
+   * @param {number} [options.timeoutMs=60000] - Safety timeout for the whole operation.
    * @returns {Promise<Blob>} A promise that resolves with the resized and compressed image as a Blob.
    */
   async processImage (imageFile, options = {}) {
-    return new Promise((resolve, reject) => {
-      const settings = {
-        maxWidth: options.maxWidth || 1920,
-        maxHeight: options.maxHeight || 1920,
-        quality: options.quality || 0.8, // 80% quality for JPEG
-        outputFormat: options.outputFormat || 'image/jpeg'
+    const settings = {
+      maxWidth: options.maxWidth || 1920,
+      maxHeight: options.maxHeight || 1920,
+      quality: options.quality === undefined ? 0.8 : options.quality, // 80% quality for JPEG
+      outputFormat: options.outputFormat || 'image/jpeg',
+      timeoutMs: options.timeoutMs || 60000
+    }
+
+    let source = null
+    try {
+      source = await this._decodeImageFile(imageFile, settings)
+
+      if (!source || !(source.width > 0) || !(source.height > 0)) {
+        throw new Error('The photo could not be read (empty or invalid image).')
       }
 
-      const reader = new FileReader()
-      reader.onload = (event) => {
-        const img = new Image()
-        img.onload = () => {
-          let width = img.width
-          let height = img.height
+      // Scale down to fit within maxWidth/maxHeight while keeping the aspect ratio
+      const scale = Math.min(
+        1,
+        settings.maxWidth / source.width,
+        settings.maxHeight / source.height
+      )
+      const width = Math.max(1, Math.round(source.width * scale))
+      const height = Math.max(1, Math.round(source.height * scale))
 
-          // Calculate new dimensions to fit within maxWidth/maxHeight while maintaining aspect ratio
-          if (width > height) {
-            if (width > settings.maxWidth) {
-              height *= settings.maxWidth / width
-              width = settings.maxWidth
-            }
-          } else {
-            if (height > settings.maxHeight) {
-              width *= settings.maxHeight / height
-              height = settings.maxHeight
-            }
+      const canvas = document.createElement('canvas')
+      canvas.width = width
+      canvas.height = height
+      const ctx = canvas.getContext('2d')
+      if (!ctx) {
+        throw new Error('The photo could not be processed on this device (no canvas support).')
+      }
+
+      // Flatten transparency to white so PNGs do not turn black when encoded as JPEG
+      ctx.fillStyle = '#ffffff'
+      ctx.fillRect(0, 0, width, height)
+      source.draw(ctx, width, height)
+
+      return await this._canvasToBlob(canvas, settings.outputFormat, settings.quality, settings.timeoutMs)
+    } finally {
+      if (source && typeof source.close === 'function') {
+        source.close()
+      }
+    }
+  }
+
+  /**
+   * Decoder abstraction: returns the decoded dimensions plus a draw/close pair.
+   * @private
+   */
+  async _decodeImageFile (imageFile, { maxWidth, maxHeight, timeoutMs }) {
+    const targetSize = Math.max(maxWidth, maxHeight)
+
+    if (typeof createImageBitmap === 'function') {
+      try {
+        // resizeWidth keeps peak memory low for 40+ MP camera images.
+        // Browsers that ignore the option simply return a full-size bitmap,
+        // which we then scale down while drawing.
+        const bitmap = await this._withTimeout(
+          createImageBitmap(imageFile, { resizeWidth: targetSize, resizeQuality: 'high' }),
+          timeoutMs,
+          'reading the photo'
+        )
+        return {
+          width: bitmap.width,
+          height: bitmap.height,
+          draw: (ctx, width, height) => ctx.drawImage(bitmap, 0, 0, width, height),
+          close: () => {
+            if (typeof bitmap.close === 'function') bitmap.close()
           }
-
-          const canvas = document.createElement('canvas')
-          canvas.width = width
-          canvas.height = height
-          const ctx = canvas.getContext('2d')
-
-          // Draw the image on the canvas
-          ctx.drawImage(img, 0, 0, width, height)
-
-          // Get the image as a Blob with desired format and quality
-          canvas.toBlob(
-            (blob) => {
-              if (blob) {
-                resolve(blob)
-              } else {
-                reject(new Error('Canvas toBlob failed.'))
-              }
-            },
-            settings.outputFormat,
-            settings.quality
-          )
         }
-        img.onerror = (err) => reject(new Error('Failed to load image for processing: ' + err.message))
-        img.src = event.target.result
+      } catch (bitmapError) {
+        console.warn('ImageProcessor: createImageBitmap failed, trying <img> fallback:', bitmapError)
       }
-      reader.onerror = (err) => reject(new Error('Failed to read image file: ' + err.message))
-      reader.readAsDataURL(imageFile)
+    }
+
+    return this._decodeImageFileWithImageElement(imageFile, timeoutMs)
+  }
+
+  /**
+   * Fallback decoder using an <img> element and an object URL (no data URL,
+   * which would double the memory usage for large photos).
+   * @private
+   */
+  async _decodeImageFileWithImageElement (imageFile, timeoutMs) {
+    const url = URL.createObjectURL(imageFile)
+    const img = new Image()
+    img.decoding = 'async'
+
+    try {
+      await this._withTimeout(
+        new Promise((resolve, reject) => {
+          img.onload = () => resolve()
+          // Safari does not always provide a message here, so build our own
+          img.onerror = () => reject(this._buildDecodeError(imageFile))
+          img.src = url
+        }),
+        timeoutMs,
+        'reading the photo'
+      )
+
+      // Make sure the pixels are ready before drawing (avoids blank canvases on iOS)
+      if (typeof img.decode === 'function') {
+        try {
+          await img.decode()
+        } catch (decodeError) {
+          // onload already fired, so continue with what we have
+        }
+      }
+
+      return {
+        width: img.naturalWidth || img.width,
+        height: img.naturalHeight || img.height,
+        draw: (ctx, width, height) => ctx.drawImage(img, 0, 0, width, height),
+        close: () => URL.revokeObjectURL(url)
+      }
+    } catch (error) {
+      URL.revokeObjectURL(url)
+      throw error
+    }
+  }
+
+  /**
+   * Build a helpful error for photos the browser cannot decode.
+   * @private
+   */
+  _buildDecodeError (imageFile) {
+    const name = (imageFile && imageFile.name) || ''
+    const type = (imageFile && imageFile.type) || ''
+    const isHeic = /heic|heif/i.test(type) || /\.(heic|heif)$/i.test(name)
+
+    if (isHeic) {
+      return new Error(
+        'This photo is in HEIC/HEIF format, which this browser cannot read. ' +
+        'On iPhone: Settings → Camera → Formats → "Most Compatible", or pick the photo via Files instead of the photo library.'
+      )
+    }
+
+    return new Error('The photo could not be read. It may be damaged or in an unsupported format.')
+  }
+
+  /**
+   * Reject a promise that never settles (dropped FileReader/canvas callbacks
+   * happen on iOS when memory runs out) instead of hanging forever.
+   * @private
+   */
+  _withTimeout (promise, ms, stage) {
+    return new Promise((resolve, reject) => {
+      let settled = false
+      let timer = null
+
+      const settle = (fn, value) => {
+        if (settled) return
+        settled = true
+        if (timer) clearTimeout(timer)
+        fn(value)
+      }
+
+      timer = setTimeout(() => {
+        settle(reject, new Error(
+          `Timed out while ${stage} (${Math.round(ms / 1000)}s). ` +
+          'The image may be too large for this device - try a smaller photo or a JPEG instead of HEIC.'
+        ))
+      }, ms)
+
+      promise.then(
+        (value) => settle(resolve, value),
+        (error) => settle(reject, error)
+      )
     })
+  }
+
+  /**
+   * Encode a canvas to a Blob, with a timeout and a toDataURL fallback because
+   * Safari can drop the toBlob callback under memory pressure.
+   * @private
+   */
+  async _canvasToBlob (canvas, outputFormat, quality, timeoutMs) {
+    const blob = await new Promise((resolve) => {
+      let settled = false
+      let timer = null
+
+      const finish = (value) => {
+        if (settled) return
+        settled = true
+        if (timer) clearTimeout(timer)
+        resolve(value)
+      }
+
+      timer = setTimeout(() => finish(null), Math.min(timeoutMs, 20000))
+
+      try {
+        canvas.toBlob((result) => finish(result), outputFormat, quality)
+      } catch (error) {
+        console.warn('ImageProcessor: canvas.toBlob threw, falling back to toDataURL:', error)
+        finish(null)
+      }
+    })
+
+    if (blob) {
+      return blob
+    }
+
+    // Fallback: synchronous encoding (slower, but works where toBlob does not)
+    const dataUrl = canvas.toDataURL(outputFormat, quality)
+    if (!dataUrl || dataUrl.indexOf('data:') !== 0) {
+      throw new Error('The photo could not be compressed on this device. Try adding a smaller photo.')
+    }
+    return libBase64ToBlob(dataUrl, outputFormat)
   }
 
   /**

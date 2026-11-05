@@ -173,6 +173,7 @@ A Progressive Web App for mapping photos to specific locations on any map, floor
 - **Offline First:** After the first visit, SnapSpot works completely offline
 - **Clear Crosshair:** Toggle off the crosshair after marker placement for clearer viewing
 - **Photo Quality:** Adjust image quality in settings to balance file size and clarity
+- **iPhone Photos:** If adding photos from the iOS photo library fails, set Settings → Camera → Formats to **Most Compatible** (JPEG instead of HEIC). Alternatively, tap **Choose File / Kies bestand** in the iOS picker that appears after "Add photos" (instead of *Photo Library*) and select the photo from the Files app - this bypasses the photo library entirely
 - **SVG for Plans:** Use SVG files for floor plans and CAD drawings - they zoom infinitely without blur
 
 ## Use Cases

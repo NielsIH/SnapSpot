@@ -466,40 +466,68 @@ export async function addPhotosToMarker (app, markerId) {
     }
 
     const photoIdsToAdd = []
+    const failedFiles = []
     // Fetch only filenames of photos on the active map (optimized for duplicate checking)
     // MODIFIED: Use this.currentMap.id and optimized method for faster duplicate detection
     const existingFileNames = await app.storage.getPhotoFileNamesForMap(app.currentMap.id)
 
     for (const file of selectedFiles) {
-      app.updateAppStatus(`Processing photo: ${file.name}...`)
-      const isDuplicateAllowedSetting = app.allowDuplicatePhotos
+      const displayName = file.name || 'photo'
+      app.updateAppStatus(`Processing photo: ${displayName}...`)
 
-      if (!isDuplicateAllowedSetting) { // Only do check IF setting says NO duplicates
-        const isDuplicateFound = existingFileNames.has(file.name)
-        // If a duplicate is found ANYWHERE on the map, skip this file
-        if (isDuplicateFound) {
-          app.showNotification(`Skipping duplicate photo: ${file.name} (already exists on this map)`, 'warning')
-          continue // Skip this file
+      // Process each file in isolation: one unreadable photo (e.g. HEIC on
+      // Android, or an image that is too large for the device) must not abort
+      // the whole batch or leave the loading overlay behind.
+      try {
+        const isDuplicateAllowedSetting = app.allowDuplicatePhotos
+
+        if (!isDuplicateAllowedSetting) { // Only do check IF setting says NO duplicates
+          const isDuplicateFound = existingFileNames.has(file.name)
+          // If a duplicate is found ANYWHERE on the map, skip this file
+          if (isDuplicateFound) {
+            app.showNotification(`Skipping duplicate photo: ${displayName} (already exists on this map)`, 'warning')
+            continue // Skip this file
+          }
         }
+        const processOptions = {
+          maxWidth: app.imageCompressionSettings.photo.maxWidth,
+          maxHeight: app.imageCompressionSettings.photo.maxHeight,
+          quality: app.imageCompressionSettings.photo.quality,
+          outputFormat: 'image/jpeg',
+          timeoutMs: 60000
+        }
+        const processedImageBlob = await app.imageProcessor.processImage(file, processOptions)
+        let thumbnailDataUrl = null
+        try {
+          thumbnailDataUrl = await app.imageProcessor.generateThumbnailDataUrl(processedImageBlob, app.imageCompressionSettings.thumbnail.maxSize, 'image/jpeg', app.imageCompressionSettings.thumbnail.quality)
+        } catch (thumbError) {
+          // A missing thumbnail must not block saving the photo itself
+          console.warn(`Failed to generate thumbnail for ${displayName}:`, thumbError)
+        }
+        const photoData = {
+          markerId,
+          imageData: processedImageBlob,
+          thumbnailData: thumbnailDataUrl,
+          fileName: file.name,
+          fileType: 'image/jpeg',
+          fileSize: processedImageBlob.size
+        }
+        const savedPhoto = await app.storage.addPhoto(photoData)
+        photoIdsToAdd.push(savedPhoto.id)
+      } catch (fileError) {
+        console.error(`Failed to add photo "${displayName}":`, fileError)
+        failedFiles.push({ name: displayName, message: fileError.message || String(fileError) })
       }
-      const processOptions = {
-        maxWidth: app.imageCompressionSettings.photo.maxWidth,
-        maxHeight: app.imageCompressionSettings.photo.maxHeight,
-        quality: app.imageCompressionSettings.photo.quality,
-        outputFormat: 'image/jpeg'
-      }
-      const processedImageBlob = await app.imageProcessor.processImage(file, processOptions)
-      const thumbnailDataUrl = await app.imageProcessor.generateThumbnailDataUrl(processedImageBlob, app.imageCompressionSettings.thumbnail.maxSize, 'image/jpeg', app.imageCompressionSettings.thumbnail.quality)
-      const photoData = {
-        markerId,
-        imageData: processedImageBlob,
-        thumbnailData: thumbnailDataUrl,
-        fileName: file.name,
-        fileType: 'image/jpeg',
-        fileSize: processedImageBlob.size
-      }
-      const savedPhoto = await app.storage.addPhoto(photoData)
-      photoIdsToAdd.push(savedPhoto.id)
+    }
+
+    if (failedFiles.length > 0) {
+      console.warn('Photos that could not be added:', failedFiles)
+      const reason = failedFiles[0].message
+      app.showErrorMessage(
+        'Photo Error',
+        `${failedFiles.length} of ${selectedFiles.length} photo(s) could not be added.\n\n` +
+        `"${failedFiles[0].name}": ${reason}`
+      )
     }
     // Update the marker with the new photo IDs
     if (photoIdsToAdd.length > 0) {
