@@ -9,6 +9,27 @@
 import { ImageProcessor } from './imageProcessor.js'
 
 /**
+ * Sort photos chronologically (oldest first).
+ * The file name is used as a deterministic tiebreaker for photos added
+ * within the same millisecond.
+ * @param {Array<Object>} photos - Photo objects to sort in place
+ * @returns {Array<Object>} - The sorted array
+ */
+function sortPhotosByDate (photos) {
+  const toTime = (photo) => {
+    if (!photo.createdDate) return 0
+    const time = new Date(photo.createdDate).getTime()
+    return Number.isNaN(time) ? 0 : time
+  }
+
+  return photos.sort((a, b) => {
+    const byDate = toTime(a) - toTime(b)
+    if (byDate !== 0) return byDate
+    return (a.fileName || '').localeCompare(b.fileName || '')
+  })
+}
+
+/**
  * IndexedDB wrapper for managing map storage
  * Stores map metadata, marker data, and photo data (Base64 strings for Safari compatibility)
  */
@@ -1167,7 +1188,7 @@ export class MapStorage {
           console.log('MapStorage: Converted photo Base64 data to Blobs in getPhotosForMarker')
         }
 
-        resolve(photos)
+        resolve(sortPhotosByDate(photos))
       }
 
       request.onerror = () => {
@@ -1517,7 +1538,7 @@ export class MapStorage {
           }
 
           console.log(`MapStorage: Retrieved ${processedPhotos.length} photos for map ${mapId}`)
-          resolve(processedPhotos)
+          resolve(sortPhotosByDate(processedPhotos))
         } catch (error) {
           console.error('MapStorage: Failed to get photos for map', error)
           reject(new Error(`Failed to load photos for map: ${error.message}`))

@@ -41,6 +41,7 @@ A Progressive Web App for mapping photos to specific locations on any map, floor
 - Associate photos with specific map locations
 - Full-size photo viewer with zoom capability
 - Photo gallery to browse all images on the active map
+- Marker photos and map gallery sorted chronologically (oldest first)
 - Duplicate photo detection (optional)
 - Configurable image quality settings
 - Delete photos directly from the viewer
