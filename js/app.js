@@ -63,9 +63,15 @@ class SnapSpotApp {
 
     this.imageCompressionSettings = {
       map: {
-        maxWidth: 1920,
-        maxHeight: 1920,
-        quality: 0.8
+        // Maps are the reference image markers are placed on, so they keep much
+        // more detail than photos. 4096 stays just below the ~16.7 MP canvas
+        // limit of iOS Safari while showing ~2x more detail than 1920.
+        maxWidth: 4096,
+        maxHeight: 4096,
+        quality: 0.92,
+        // Files that already fit the limits are stored byte-for-byte (no
+        // re-encode) unless they are larger than this.
+        keepOriginalMaxBytes: 6 * 1024 * 1024
       },
       photo: {
         maxWidth: 1000,
@@ -1168,6 +1174,33 @@ class SnapSpotApp {
   }
 
   /**
+   * Decide whether a raster map can be stored byte-for-byte instead of being
+   * downscaled and re-encoded. Markers are placed by zooming into the map, so
+   * every re-encode costs detail that cannot be recovered later.
+   * @param {File} file - The original map file.
+   * @param {Object} mapData - FileManager metadata (needs width/height in pixels).
+   * @returns {boolean} True when the original file is stored unchanged.
+   * @private
+   */
+  _shouldKeepMapImageUnchanged (file, mapData) {
+    const mapSettings = this.imageCompressionSettings.map
+    const width = (mapData && mapData.width) || 0
+    const height = (mapData && mapData.height) || 0
+
+    if (!(width > 0) || !(height > 0)) return false
+
+    const keepOriginal = width <= mapSettings.maxWidth &&
+      height <= mapSettings.maxHeight &&
+      file.size <= mapSettings.keepOriginalMaxBytes
+
+    if (keepOriginal) {
+      console.log(`App: Keeping original map image (${width}x${height}, ${Math.round(file.size / 1024)} KB)`)
+    }
+
+    return keepOriginal
+  }
+
+  /**
    * Handle map upload from the modal
    * @param {Object} mapData - Processed map metadata from FileManager (currently processed basic file info)
    * @param {File} originalFile - Original file object (important, this will be the Blob from ImageProcessor now)
@@ -1179,8 +1212,9 @@ class SnapSpotApp {
       this.updateAppStatus('Processing and saving map image...')
 
       // Process the image for storage
-      // Skip compression for SVG files to preserve vector quality
-      const processedImageBlob = (originalFile.type === 'image/svg+xml')
+      // Skip compression for SVG files to preserve vector quality, and keep
+      // raster maps untouched when they already fit the quality budget.
+      const processedImageBlob = (originalFile.type === 'image/svg+xml' || this._shouldKeepMapImageUnchanged(originalFile, mapData))
         ? originalFile
         : await this.imageProcessor.processImage(originalFile, {
           maxWidth: this.imageCompressionSettings.map.maxWidth,

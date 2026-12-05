@@ -23,9 +23,6 @@
   top: 0;
   left: 0;
   touch-action: none;
-  image-rendering: -webkit-optimize-contrast;
-  image-rendering: crisp-edges;
-  
 }
 
 #action-buttons-container {

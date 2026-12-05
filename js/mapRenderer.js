@@ -521,7 +521,10 @@ export class MapRenderer {
 
       this.ctx.restore()
     } else {
-      // Raster image (already pre-rotated canvas)
+      // Raster image (already pre-rotated canvas).
+      // Smooth while shrinking the map to the screen, but not while zooming past
+      // 1:1: interpolation would only smear the source pixels into a blur.
+      this.ctx.imageSmoothingEnabled = this.scale <= 1
       this.ctx.drawImage(
         this.imageData,
         this.offsetX,
@@ -529,6 +532,7 @@ export class MapRenderer {
         this.imageData.width * this.scale,
         this.imageData.height * this.scale
       )
+      this.ctx.imageSmoothingEnabled = true
     }
   }
 

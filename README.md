@@ -176,6 +176,7 @@ A Progressive Web App for mapping photos to specific locations on any map, floor
 - **Photo Quality:** Adjust image quality in settings to balance file size and clarity
 - **iPhone Photos:** If adding photos from the iOS photo library fails, set Settings → Camera → Formats to **Most Compatible** (JPEG instead of HEIC). Alternatively, tap **Choose File / Kies bestand** in the iOS picker that appears after "Add photos" (instead of *Photo Library*) and select the photo from the Files app - this bypasses the photo library entirely
 - **SVG for Plans:** Use SVG files for floor plans and CAD drawings - they zoom infinitely without blur
+- **Raster Map Detail:** Maps are stored at up to 4096 px on the longest side (files that already fit are kept untouched). For surveys or plans you zoom into deeply, upload the highest-resolution version you have - detail that is lost on upload cannot be recovered later
 
 ## Use Cases
 
