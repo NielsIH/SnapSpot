@@ -1,10 +1,18 @@
 /* global caches self */
 
-const CACHE_NAME = 'image-mapper-v2026-11-05-01'
+const CACHE_NAME = 'image-mapper-v2026-12-05-01'
 const STATIC_ASSETS = [
   './',
   './index.html',
   './manifest.json',
+  './icons/favicon.ico',
+  './icons/favicon.svg',
+  './icons/favicon-96x96.png',
+  './icons/apple-touch-icon.png',
+  './icons/web-app-manifest-192x192.png',
+  './icons/web-app-manifest-512x512.png',
+  './icons/screenshot-wide.png',
+  './icons/screenshot-narrow.png',
   './css/main.css',
   './css/modals.css',
   './css/base.css',
@@ -208,7 +216,7 @@ function shouldCache (url) {
   }
 
   // Cache recognized image types
-  if (pathname.match(/\.(jpg|jpeg|png|gif|webp|svg)$/i)) {
+  if (pathname.match(/\.(jpg|jpeg|png|gif|webp|svg|ico)$/i)) {
     return true
   }
 
